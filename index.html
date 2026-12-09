@@ -987,14 +987,28 @@
           if (e.gamma === null || e.beta === null) return;
           var gamma = e.gamma * Math.PI / 180;  // left-right, -90..90
           var beta = e.beta * Math.PI / 180;    // front-back, -180..180
-          var gx = Math.sin(gamma);
+          // gravity projected onto the screen in the device's natural
+          // (portrait) frame: x right, y down. The cos(beta) factor is
+          // the exact projection — with sin(gamma) alone the sideways
+          // pull is overstated in landscape, where gamma saturates at
+          // ±90 and beta flips (the same formula Chromium uses).
+          var gx = Math.sin(gamma) * Math.cos(beta);
           var gy = Math.sin(beta);
-          // account for landscape rotation of the screen itself
+          // Rotate that vector into the current screen frame. The two
+          // angle sources DISAGREE in sign on iPad: for the same
+          // landscape hold, Safari's screen.orientation.angle reports
+          // 90 while window.orientation reports -90 (WebKit bug 254863),
+          // so preferring screen.orientation turned gravity sideways /
+          // upside down in landscape on iPad. window.orientation has
+          // one stable, documented convention (counterclockwise-positive:
+          // -90 when the device is turned clockwise into landscape), so
+          // it is the source of truth; screen.orientation is only a
+          // fallback for browsers that lack window.orientation.
           var angle = 0;
-          if (window.screen && window.screen.orientation && typeof window.screen.orientation.angle === "number") {
-            angle = window.screen.orientation.angle;
-          } else if (typeof window.orientation === "number") {
+          if (typeof window.orientation === "number") {
             angle = window.orientation;
+          } else if (window.screen && window.screen.orientation && typeof window.screen.orientation.angle === "number") {
+            angle = window.screen.orientation.angle;
           }
           var rad = -angle * Math.PI / 180;
           var rx = gx * Math.cos(rad) - gy * Math.sin(rad);
