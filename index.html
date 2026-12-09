@@ -339,7 +339,7 @@
         var Matter = window.Matter;
         var Engine = Matter.Engine, Bodies = Matter.Bodies, Body = Matter.Body,
             Composite = Matter.Composite, Vertices = Matter.Vertices,
-            Query = Matter.Query, Events = Matter.Events;
+            Query = Matter.Query, Events = Matter.Events, Constraint = Matter.Constraint;
 
         if (window.decomp) Matter.Common.setDecomp(window.decomp);
 
@@ -493,6 +493,7 @@
           var list = allBodies();
           if (list.length >= MAX_BODIES) {
             list.sort(function (a, b) { return a.plugin.born - b.plugin.born; });
+            if (grabbed && list[0] === grabbed.body) releaseGrab();
             Composite.remove(world, list[0]);
           }
           body.plugin = body.plugin || {};
@@ -595,7 +596,7 @@
         var mode = "draw";
         var stroke = null;       // points while drawing
         var ballDrag = null;     // {x,y,r} while sizing a ball
-        var grabbed = null;      // {body, constraint-less manual drag state}
+        var grabbed = null;      // {body, constraint} while grab-dragging
         var eraseDown = false;
 
         function pos(e) {
@@ -603,9 +604,62 @@
           return { x: e.clientX - r.left, y: e.clientY - r.top };
         }
 
+        // distance from p to a part's polygon (0 when the point is inside),
+        // so a finger landing a few px off a thin bar can still catch it
+        function distToPart(part, p) {
+          if (Vertices.contains(part.vertices, p)) return 0;
+          var v = part.vertices, best = Infinity;
+          for (var i = 0; i < v.length; i++) {
+            var a = v[i], b = v[(i + 1) % v.length];
+            var abx = b.x - a.x, aby = b.y - a.y;
+            var t = ((p.x - a.x) * abx + (p.y - a.y) * aby) / ((abx * abx + aby * aby) || 1);
+            t = Math.max(0, Math.min(1, t));
+            var dx = p.x - (a.x + abx * t), dy = p.y - (a.y + aby * t);
+            var d = Math.sqrt(dx * dx + dy * dy);
+            if (d < best) best = d;
+          }
+          return best;
+        }
+
         function bodyAt(p) {
-          var found = Query.point(allBodies(), p);
-          return found.length ? found[found.length - 1] : null;
+          var list = allBodies();
+          var found = Query.point(list, p);
+          if (found.length) return found[found.length - 1];
+          var best = null, bestD = 18; // px of slack around the exact shape
+          list.forEach(function (b) {
+            b.parts.forEach(function (part) {
+              var d = distToPart(part, p);
+              if (d < bestD) { bestD = d; best = b; }
+            });
+          });
+          return best;
+        }
+
+        // Hold the body with a spring constraint anchored at the pointer
+        // (the same mechanism as Matter's MouseConstraint): the engine
+        // pulls the body toward the finger on every physics step, so it
+        // stays held even while the finger is perfectly still, follows
+        // drags smoothly, and keeps its velocity when released (throws).
+        function grabAt(p) {
+          releaseGrab();
+          var b = bodyAt(p);
+          if (!b) return;
+          var dx = p.x - b.position.x, dy = p.y - b.position.y;
+          var cos = Math.cos(-b.angle), sin = Math.sin(-b.angle);
+          var con = Constraint.create({
+            pointA: { x: p.x, y: p.y },
+            bodyB: b,
+            pointB: { x: dx * cos - dy * sin, y: dx * sin + dy * cos },
+            stiffness: 0.2, damping: 0.1, length: 0
+          });
+          Composite.add(world, con);
+          grabbed = { body: b, constraint: con };
+        }
+
+        function releaseGrab() {
+          if (!grabbed) return;
+          Composite.remove(world, grabbed.constraint);
+          grabbed = null;
         }
 
         canvas.addEventListener("pointerdown", function (e) {
@@ -616,11 +670,7 @@
           } else if (mode === "ball") {
             ballDrag = { x: p.x, y: p.y, r: 16 };
           } else if (mode === "grab") {
-            var b = bodyAt(p);
-            if (b) {
-              Body.setSleeping(b, false);
-              grabbed = { body: b, dx: b.position.x - p.x, dy: b.position.y - p.y, px: p.x, py: p.y };
-            }
+            grabAt(p);
           } else if (mode === "erase") {
             eraseDown = true;
             eraseAt(p);
@@ -635,14 +685,8 @@
           } else if (ballDrag) {
             ballDrag.r = Math.min(90, Math.max(10, dist(ballDrag, p)));
           } else if (grabbed) {
-            var b = grabbed.body;
-            Body.setVelocity(b, {
-              x: (p.x - grabbed.px) * 0.9,
-              y: (p.y - grabbed.py) * 0.9
-            });
-            Body.setPosition(b, { x: p.x + grabbed.dx, y: p.y + grabbed.dy });
-            Body.setAngularVelocity(b, 0);
-            grabbed.px = p.x; grabbed.py = p.y;
+            grabbed.constraint.pointA.x = p.x;
+            grabbed.constraint.pointA.y = p.y;
           } else if (eraseDown) {
             eraseAt(p);
           }
@@ -665,7 +709,7 @@
             addBody(makeBall(ballDrag.x, ballDrag.y, ballDrag.r));
             ballDrag = null;
           }
-          grabbed = null;
+          releaseGrab();
           eraseDown = false;
         }
         canvas.addEventListener("pointerup", endPointer);
@@ -693,7 +737,7 @@
             document.querySelectorAll("[data-mode]").forEach(function (b) {
               b.setAttribute("aria-pressed", b === btn ? "true" : "false");
             });
-            stroke = null; ballDrag = null; grabbed = null;
+            stroke = null; ballDrag = null; releaseGrab();
           });
         });
 
@@ -892,6 +936,7 @@
         });
 
         document.getElementById("clearBtn").addEventListener("click", function () {
+          releaseGrab();
           allBodies().forEach(function (b) { Composite.remove(world, b); });
           updateCount();
           toast("全部消しました");
@@ -899,7 +944,6 @@
 
         document.getElementById("shakeBtn").addEventListener("click", function () {
           allBodies().forEach(function (b) {
-            Body.setSleeping(b, false);
             Body.applyForce(b, b.position, {
               x: (Math.random() - 0.5) * 0.06 * b.mass,
               y: -(0.05 + Math.random() * 0.06) * b.mass
@@ -1195,6 +1239,27 @@
 
         /* ---------------- render loop ---------------- */
 
+        function outlineBody(b, width, style) {
+          ctx.lineWidth = width;
+          ctx.strokeStyle = style;
+          if (b.circleRadius) {
+            ctx.beginPath();
+            ctx.arc(b.position.x, b.position.y, b.circleRadius, 0, Math.PI * 2);
+            ctx.stroke();
+            return;
+          }
+          b.parts.forEach(function (part) {
+            if (part === b && b.parts.length > 1) return;
+            var v = part.vertices;
+            if (!v.length) return;
+            ctx.beginPath();
+            ctx.moveTo(v[0].x, v[0].y);
+            for (var i = 1; i < v.length; i++) ctx.lineTo(v[i].x, v[i].y);
+            ctx.closePath();
+            ctx.stroke();
+          });
+        }
+
         var last = performance.now(), acc = 0;
         function frame(now) {
           requestAnimationFrame(frame);
@@ -1245,6 +1310,41 @@
               });
             }
           });
+
+          // grabbed body: outline + tether to the finger, so the hold is
+          // unmistakable (and a body removed mid-grab ends the grab)
+          if (grabbed) {
+            if (!Composite.get(world, grabbed.body.id, "body")) {
+              releaseGrab();
+            } else {
+              var gb = grabbed.body, con = grabbed.constraint;
+              var ca = Math.cos(gb.angle), sa = Math.sin(gb.angle);
+              var gx = gb.position.x + con.pointB.x * ca - con.pointB.y * sa;
+              var gy = gb.position.y + con.pointB.x * sa + con.pointB.y * ca;
+              ctx.save();
+              ctx.lineJoin = "round";
+              ctx.lineCap = "round";
+              ctx.beginPath();
+              ctx.moveTo(con.pointA.x, con.pointA.y);
+              ctx.lineTo(gx, gy);
+              ctx.strokeStyle = "rgba(255, 255, 255, 0.65)";
+              ctx.lineWidth = 3.5;
+              ctx.stroke();
+              ctx.strokeStyle = "rgba(20, 30, 60, 0.5)";
+              ctx.lineWidth = 1.5;
+              ctx.stroke();
+              outlineBody(gb, 6.5, "rgba(255, 255, 255, 0.92)");
+              outlineBody(gb, 3, "rgba(20, 30, 60, 0.85)");
+              ctx.beginPath();
+              ctx.arc(gx, gy, 5, 0, Math.PI * 2);
+              ctx.fillStyle = "#ffffff";
+              ctx.fill();
+              ctx.lineWidth = 2;
+              ctx.strokeStyle = "rgba(20, 30, 60, 0.85)";
+              ctx.stroke();
+              ctx.restore();
+            }
+          }
 
           // in-progress stroke
           if (stroke && stroke.length > 1) {
