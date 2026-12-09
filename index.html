@@ -118,6 +118,34 @@
       .btn-outline { border: 1px solid var(--panel-border); background: var(--panel); }
       .btn-danger { color: var(--danger); }
       button.on { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+
+      /* ---------- tilt sensor state (unmistakable ON / OFF / pending) ---------- */
+      @keyframes st-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+      #tiltBtn { border: 1px solid transparent; }
+      #tiltBtn .st-dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; background: currentColor; }
+      #tiltBtn.is-on { background: #1e9e57; color: #ffffff; }
+      #tiltBtn.is-on .st-dot { background: #ffffff; animation: st-pulse 1.6s ease-in-out infinite; }
+      #tiltBtn.is-off { background: rgba(127, 140, 170, 0.16); color: var(--ink-dim); border-color: var(--panel-border); }
+      #tiltBtn.is-off .st-dot { background: transparent; border: 2px solid currentColor; width: 7px; height: 7px; }
+      #tiltBtn.is-pending { background: #e0a32e; color: #2a1d00; }
+      #tiltBtn.is-pending .st-dot { background: #2a1d00; animation: st-pulse 1s ease-in-out infinite; }
+      .sensor-pill {
+        display: inline-flex; align-items: center; gap: 5px;
+        font-size: 10px; font-weight: 700; letter-spacing: 0.02em;
+        padding: 3px 9px; border-radius: 999px; white-space: nowrap;
+      }
+      .sensor-pill .st-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: 0 0 auto; }
+      .sensor-pill.is-on { background: #1e9e57; color: #ffffff; }
+      .sensor-pill.is-on .st-dot { background: #ffffff; animation: st-pulse 1.6s ease-in-out infinite; }
+      .sensor-pill.is-off { background: rgba(127, 140, 170, 0.28); color: var(--ink-dim); }
+      .sensor-pill.is-off .st-dot { background: transparent; border: 1.5px solid currentColor; width: 5px; height: 5px; }
+      .sensor-pill.is-pending { background: #e0a32e; color: #2a1d00; }
+      .sensor-pill.is-pending .st-dot { background: #2a1d00; animation: st-pulse 1s ease-in-out infinite; }
+      .gauge-wrap.sensor-off .gauge { opacity: 0.5; }
+      .gauge-wrap.sensor-off .gauge-dot { background: var(--ink-dim); }
+      @media (prefers-reduced-motion: reduce) {
+        #tiltBtn .st-dot, .sensor-pill .st-dot { animation: none; }
+      }
       .divider { width: 1px; align-self: stretch; background: var(--panel-border); margin: 4px 2px; }
 
       .swatches { display: flex; gap: 6px; align-items: center; padding: 2px 4px; }
@@ -244,6 +272,7 @@
       <div class="gauge-wrap">
         <div class="gauge" aria-hidden="true"><div class="gauge-dot" id="gaugeDot"></div></div>
         <div class="gauge-label">重力</div>
+        <div class="sensor-pill is-on" id="sensorPill" role="status"><span class="st-dot" aria-hidden="true"></span><span id="sensorPillLabel">センサー ON</span></div>
       </div>
     </div>
 
@@ -261,7 +290,7 @@
           <button type="button" data-mode="erase" aria-pressed="false">消す</button>
         </div>
         <div class="divider"></div>
-        <button type="button" id="tiltBtn" class="btn-outline on" aria-pressed="true">📐 傾きセンサー ON</button>
+        <button type="button" id="tiltBtn" class="is-on" aria-pressed="true"><span class="st-dot" aria-hidden="true"></span><span id="tiltBtnLabel">📐 傾きセンサー ON（タップでOFF）</span></button>
         <button type="button" id="shakeBtn" class="btn-outline">ゆらす</button>
         <button type="button" id="soundBtn" class="btn-outline on" aria-pressed="true">🔊 音</button>
         <button type="button" id="bgBtn" class="btn-outline">🎨 背景（ドット）</button>
@@ -979,6 +1008,10 @@
         var tiltWanted = true;    // tilt is ON by default
         var tiltRequested = false;
         var tiltBtn = document.getElementById("tiltBtn");
+        var tiltBtnLabel = document.getElementById("tiltBtnLabel");
+        var sensorPill = document.getElementById("sensorPill");
+        var sensorPillLabel = document.getElementById("sensorPillLabel");
+        var gaugeWrap = document.querySelector(".gauge-wrap");
         var gaugeDot = document.getElementById("gaugeDot");
         var targetGX = 0, targetGY = 1;
 
@@ -1020,10 +1053,22 @@
         }
 
         function paintTiltBtn() {
-          var active = tiltOn || tiltPending;
-          tiltBtn.classList.toggle("on", active);
-          tiltBtn.setAttribute("aria-pressed", active ? "true" : "false");
-          tiltBtn.textContent = active ? "📐 傾きセンサー ON" : "📐 傾きセンサー";
+          // three visibly distinct states: ON (green, pulsing dot),
+          // pending permission (amber), OFF (gray, hollow dot). The
+          // button label names both the current state and what a tap
+          // does, and the pill by the gravity gauge mirrors the state.
+          var state = tiltOn ? "on" : (tiltPending ? "pending" : "off");
+          tiltBtn.classList.remove("on", "is-on", "is-off", "is-pending");
+          tiltBtn.classList.add("is-" + state);
+          tiltBtn.setAttribute("aria-pressed", state === "off" ? "false" : "true");
+          tiltBtnLabel.textContent = state === "on" ? "📐 傾きセンサー ON（タップでOFF）"
+            : state === "pending" ? "📐 傾きセンサー 許可待ち…"
+            : "📐 傾きセンサー OFF（タップでON）";
+          sensorPill.classList.remove("is-on", "is-off", "is-pending");
+          sensorPill.classList.add("is-" + state);
+          sensorPillLabel.textContent = state === "on" ? "センサー ON"
+            : state === "pending" ? "センサー 許可待ち" : "センサー OFF";
+          gaugeWrap.classList.toggle("sensor-off", state === "off");
         }
 
         function setTilt(on) {
